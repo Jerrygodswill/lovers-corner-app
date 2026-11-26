@@ -1,14 +1,5 @@
 import { useState } from 'react'
-
-// Demo only: salted PBKDF2 in the browser. A real app must check passwords on a server.
-const toHex = (buf) => [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, '0')).join('')
-const fromHex = (h) => new Uint8Array(h.match(/.{2}/g).map((x) => parseInt(x, 16)))
-const newSalt = () => toHex(crypto.getRandomValues(new Uint8Array(16)))
-const derive = async (password, saltHex) => {
-  const key = await crypto.subtle.importKey('raw', new TextEncoder().encode(password), 'PBKDF2', false, ['deriveBits'])
-  const bits = await crypto.subtle.deriveBits({ name: 'PBKDF2', hash: 'SHA-256', salt: fromHex(saltHex), iterations: 210000 }, key, 256)
-  return toHex(bits)
-}
+import { supabase } from './supabaseClient'
 
 function Field({ label, error, children }) {
   return (
@@ -30,12 +21,12 @@ function PasswordInput({ value, onChange, autoComplete }) {
   )
 }
 
-export default function Auth({ account, startMode, onRegister, onSignIn, onBack }) {
-  const [mode, setMode] = useState(startMode || (account ? 'signin' : 'register'))
+export default function Auth({ startMode, onBack }) {
+  const [mode, setMode] = useState(startMode || 'register')
   const [f, setF] = useState({ name: '', email: '', password: '', confirm: '', agree: false })
   const [err, setErr] = useState({})
-  const [fails, setFails] = useState(0)
-  const [lockedUntil, setLockedUntil] = useState(0)
+  const [busy, setBusy] = useState(false)
+  const [notice, setNotice] = useState('')
   const set = (k) => (e) => setF({ ...f, [k]: e.target.type === 'checkbox' ? e.target.checked : e.target.value })
   const reg = mode === 'register'
 
@@ -52,25 +43,18 @@ export default function Auth({ account, startMode, onRegister, onSignIn, onBack 
     }
     setErr(er)
     if (Object.keys(er).length) return
+
+    setBusy(true)
+    setNotice('')
     if (reg) {
-      const salt = newSalt()
-      onRegister({ name: f.name.trim(), email, salt, hash: await derive(f.password, salt) })
-      return
+      const { data, error } = await supabase.auth.signUp({ email, password: f.password, options: { data: { name: f.name.trim() } } })
+      if (error) setErr({ form: error.message })
+      else if (!data.session) setNotice('Check your email and tap the confirmation link, then come back and sign in.')
+    } else {
+      const { error } = await supabase.auth.signInWithPassword({ email, password: f.password })
+      if (error) setErr({ form: 'Email or password is incorrect.' })
     }
-    if (Date.now() < lockedUntil) {
-      setErr({ form: `Too many attempts. Try again in ${Math.ceil((lockedUntil - Date.now()) / 1000)} seconds.` })
-      return
-    }
-    if (account && !account.salt) {
-      setErr({ form: 'This account was made with an older version. Clear saved data and register again.' })
-      return
-    }
-    const ok = account && account.email === email && (await derive(f.password, account.salt)) === account.hash
-    if (ok) { onSignIn(); return }
-    const n = fails + 1
-    setFails(n)
-    if (n >= 5) { setLockedUntil(Date.now() + 30000); setFails(0) }
-    setErr({ form: 'Email or password is incorrect.' })
+    setBusy(false)
   }
 
   return (
@@ -92,11 +76,12 @@ export default function Auth({ account, startMode, onRegister, onSignIn, onBack 
           )}
           {err.agree && <em className="err" role="alert">{err.agree}</em>}
           {err.form && <em className="err" role="alert">{err.form}</em>}
-          <button className="btn" type="submit">{reg ? 'Create account' : 'Sign in'}</button>
+          {notice && <p className="notice" role="status">{notice}</p>}
+          <button className="btn" type="submit" disabled={busy}>{busy ? 'Please wait…' : reg ? 'Create account' : 'Sign in'}</button>
         </form>
         <p className="swap">
           {reg ? 'Already have an account? ' : 'New here? '}
-          <button className="link" onClick={() => { setMode(reg ? 'signin' : 'register'); setErr({}) }}>{reg ? 'Sign in' : 'Create an account'}</button>
+          <button className="link" onClick={() => { setMode(reg ? 'signin' : 'register'); setErr({}); setNotice('') }}>{reg ? 'Sign in' : 'Create an account'}</button>
         </p>
       </main>
     </div>

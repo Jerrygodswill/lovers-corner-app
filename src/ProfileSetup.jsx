@@ -34,6 +34,7 @@ function Choice({ options, value, onPick, label }) {
 export default function ProfileSetup({ account, initial, onDone, onCancel }) {
   const [step, setStep] = useState(0)
   const [err, setErr] = useState({})
+  const [saving, setSaving] = useState(false)
   const [p, setP] = useState(initial || {
     name: account.name, age: '', gender: '', lookingFor: '', city: '', bio: '', interests: [], photo: '',
   })
@@ -59,7 +60,14 @@ export default function ProfileSetup({ account, initial, onDone, onCancel }) {
   }
 
   const next = () => { if (validate()) setStep(step + 1) }
-  const finish = () => onDone({ ...p, name: p.name.trim(), age: Number(p.age), city: p.city.trim(), bio: p.bio.trim() })
+  const finish = async () => {
+    setSaving(true)
+    setErr({})
+    try { await onDone({ ...p, name: p.name.trim(), age: Number(p.age), city: p.city.trim(), bio: p.bio.trim() }) } catch (e) {
+      console.error(e)
+      setErr({ save: 'We couldn’t save your profile. Check your connection and try again.' })
+    } finally { setSaving(false) }
+  }
 
   const pickPhoto = async (e) => {
     const file = e.target.files[0]
@@ -122,6 +130,7 @@ export default function ProfileSetup({ account, initial, onDone, onCancel }) {
               {p.photo ? <img src={p.photo} alt="Your profile preview" /> : <div className="ph" aria-hidden="true">{(p.name || '?')[0]}</div>}
               <PhotoButton onPick={pickPhoto} has={!!p.photo} className="lg" />
               {err.photo && <em className="err" role="alert">{err.photo}</em>}
+              {err.save && <em className="err" role="alert">{err.save}</em>}
             </div>
           </div>
         )}
@@ -132,7 +141,7 @@ export default function ProfileSetup({ account, initial, onDone, onCancel }) {
             : onCancel ? <button className="btn ghost" onClick={onCancel}>Cancel</button> : null}
           {step < 2
             ? <button className="btn" onClick={next}>Continue</button>
-            : <button className="btn" onClick={finish}>{initial ? 'Save profile' : 'Finish and start'}</button>}
+            : <button className="btn" onClick={finish} disabled={saving}>{saving ? 'Saving…' : initial ? 'Save profile' : 'Finish and start'}</button>}
         </div>
       </main>
     </div>

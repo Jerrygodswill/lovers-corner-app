@@ -3,6 +3,8 @@ import { PROFILES, REPLIES, SEED_POSTS, SEED_LISTINGS, SEED_COMMS, ICEBREAKERS }
 import Communities from './Communities'
 import { THEMES, MODES, loadAppearance, applyAppearance } from './theme'
 import Icon, { MODE_ICONS, IconButton } from './Icon'
+import { supabase } from './supabaseClient'
+import { loadProfile, saveProfile } from './profileApi'
 import PlanDate from './PlanDate'
 import Moments from './Moments'
 import Nearby from './Nearby'
@@ -160,9 +162,8 @@ function You({ profile, account, onEdit, onSignOut, onDelete, look, setLook }) {
 
 export default function App() {
   const [tab, setTab] = useState('home')
-  const [account, setAccount] = useState(() => load('lc-account', null))
-  const [signedIn, setSignedIn] = useState(() => load('lc-session', false))
-  const [profile, setProfile] = useState(() => load('lc-profile', null))
+  const [session, setSession] = useState(undefined) // undefined = still checking
+  const [profile, setProfile] = useState(undefined)
   const [editing, setEditing] = useState(false)
   const [view, setView] = useState('home')
   const [authMode, setAuthMode] = useState('register')
@@ -196,6 +197,22 @@ export default function App() {
     } catch { /* storage full or unavailable */ }
   }, [posts, listings, saved, loc, comms, plans, qa])
   const mine = profile ? profile.interests : []
+  const account = session ? { email: session.user.email, name: session.user.user_metadata?.name || '' } : null
+
+  useEffect(() => {
+    supabase.auth.getSession().then(({ data }) => setSession(data.session))
+    const { data: sub } = supabase.auth.onAuthStateChange((_event, s) => setSession(s))
+    return () => sub.subscription.unsubscribe()
+  }, [])
+
+  useEffect(() => {
+    if (session === undefined) return
+    if (!session) { setProfile(null); return }
+    setProfile(undefined)
+    let alive = true
+    loadProfile(session.user.id).then((p) => { if (alive) setProfile(p) })
+    return () => { alive = false }
+  }, [session?.user.id])
   const [seen, setSeen] = useState(() => load('lc-seen', []))
   const [matches, setMatches] = useState(() => load('lc-matches', []))
   const [chats, setChats] = useState(() => load('lc-chats', {}))
@@ -204,14 +221,11 @@ export default function App() {
 
   useEffect(() => {
     try {
-      localStorage.setItem('lc-account', JSON.stringify(account))
-      localStorage.setItem('lc-session', JSON.stringify(signedIn))
-      localStorage.setItem('lc-profile', JSON.stringify(profile))
       localStorage.setItem('lc-seen', JSON.stringify(seen))
       localStorage.setItem('lc-matches', JSON.stringify(matches))
       localStorage.setItem('lc-chats', JSON.stringify(chats))
     } catch { /* storage unavailable */ }
-  }, [account, signedIn, profile, seen, matches, chats])
+  }, [seen, matches, chats])
 
   useEffect(() => {
     if (!toast) return
@@ -258,12 +272,18 @@ export default function App() {
 
   const go = (t) => { setTab(t); setOpen(null) }
 
-  if (!account || !signedIn) {
+  if (session === undefined || (session && profile === undefined)) {
+    return <div className="app gate"><main><p className="muted">Loading…</p></main></div>
+  }
+  if (!session) {
     if (view === 'home') return <Home onStart={(m) => { setAuthMode(m); setView('auth') }} />
-    return <Auth account={account} startMode={authMode} onBack={() => setView('home')} onRegister={(a) => { setAccount(a); setProfile(null); setSignedIn(true) }} onSignIn={() => setSignedIn(true)} />
+    return <Auth startMode={authMode} onBack={() => setView('home')} />
   }
   if (!profile || editing) {
-    return <ProfileSetup account={account} initial={profile} onDone={(p) => { setProfile(p); setEditing(false) }} onCancel={profile ? () => setEditing(false) : null} />
+    return (
+      <ProfileSetup account={account} initial={profile} onCancel={profile ? () => setEditing(false) : null}
+        onDone={async (p) => { await saveProfile(session.user.id, p); setProfile(p); setEditing(false) }} />
+    )
   }
 
   return (
@@ -291,7 +311,7 @@ export default function App() {
         {tab === 'matches' && (open
           ? <Chat id={open} messages={chats[open] || []} onSend={onSend} onBack={() => setOpen(null)} onUnmatch={onUnmatch} mine={mine} loc={loc} listings={listings} onPlan={onPlan} toast={setToast} />
           : <Matches matches={matches} chats={chats} onOpen={setOpen} onUnmatch={onUnmatch} />)}
-        {tab === 'you' && <You look={look} setLook={setLook} profile={profile} account={account} onEdit={() => setEditing(true)} onSignOut={() => { setSignedIn(false); setView('home'); setTab('home') }} onDelete={() => { if (window.confirm('Delete your account and all saved data on this device? This can’t be undone.')) { setAccount(null); setProfile(null); setSeen([]); setMatches([]); setChats({}); setPosts(SEED_POSTS); setListings(SEED_LISTINGS); setSaved([]); setLoc(null); setComms(SEED_COMMS); setPlans([]); setQa(null); setSignedIn(false); setView('home'); setTab('home') } }} />}
+        {tab === 'you' && <You look={look} setLook={setLook} profile={profile} account={account} onEdit={() => setEditing(true)} onSignOut={() => { supabase.auth.signOut(); setView('home'); setTab('home') }} onDelete={() => { if (window.confirm('Delete your account and all saved data on this device? This can’t be undone.')) { supabase.from('profiles').delete().eq('id', session.user.id).then(() => supabase.auth.signOut()); setProfile(null); setSeen([]); setMatches([]); setChats({}); setPosts(SEED_POSTS); setListings(SEED_LISTINGS); setSaved([]); setLoc(null); setComms(SEED_COMMS); setPlans([]); setQa(null); setView('home'); setTab('home') } }} />}
       </main>
       {burst && <div className="burst" aria-hidden="true">{Array.from({ length: 14 }, (_, i) => <span key={i} style={{ '--i': i }}>♥</span>)}</div>}
       {toast && <div className="toast" role="status">{toast}</div>}
