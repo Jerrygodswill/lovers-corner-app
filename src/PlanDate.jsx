@@ -14,7 +14,7 @@ export default function PlanDate({ p, loc, listings, onClose, onSend, onPlan, to
 
   const spots = listings.filter((l) => !l.mine && (l.cat === 'Date ideas' || l.cat === 'Experiences')).slice(0, 3)
   let area = p.city, fromYou = null, fromThem = null
-  if (loc) {
+  if (loc && p.lat != null) {
     const mid = { lat: (loc.lat + p.lat) / 2, lng: (loc.lng + p.lng) / 2 }
     const best = AREAS.reduce((a, b) => (km(mid, a) <= km(mid, b) ? a : b))
     area = best.name
@@ -57,7 +57,7 @@ export default function PlanDate({ p, loc, listings, onClose, onSend, onPlan, to
       <h2>Plan a date with {p.name}</h2>
       <section className="panel">
         <h3>Suggested meeting area: {area}</h3>
-        <p className="muted">{loc ? `Roughly halfway between you. About ${Math.round(fromYou)} km for you and ${Math.round(fromThem)} km for ${p.name}.` : `Set your location in Discover → Map to get a halfway spot. For now we’re using ${p.name}’s area.`} Pick a busy public place like a café or restaurant.</p>
+        <p className="muted">{fromYou !== null ? `Roughly halfway between you. About ${Math.round(fromYou)} km for you and ${Math.round(fromThem)} km for ${p.name}.` : `Set your location in Discover → Map to get a halfway spot. For now we’re using ${p.name}’s area.`} Pick a busy public place like a café or restaurant.</p>
       </section>
       <div className="field"><span>What would you like to do?</span>
         <div className="chips" role="group" aria-label="Date idea">

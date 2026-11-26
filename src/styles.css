@@ -308,3 +308,6 @@ label.btn { cursor:pointer; }
 .detail .actions > .ib { flex:none; }
 .boardform .ib, .comments form .ib, .chat form .ib { align-self:center; }
 .panel-head .ib { width:40px; height:40px; }
+
+/* real profile photos */
+.hero-photo { position:absolute; inset:0; width:100%; height:100%; object-fit:cover; border-radius:inherit; }

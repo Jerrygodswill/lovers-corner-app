@@ -1,11 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import L from 'leaflet'
 import 'leaflet/dist/leaflet.css'
-import { PROFILES, AREAS } from './data'
+import { AREAS } from './data'
 import { km, distLabel, grad } from './utils'
 import { IconButton } from './Icon'
 
-export default function Nearby({ mine, loc, setLoc, seen, matches, onLike, onPass, onOpenChat }) {
+export default function Nearby({ people: everyone, mine, loc, setLoc, seen, matches, onLike, onPass, onOpenChat }) {
   const [radius, setRadius] = useState(15)
   const [sel, setSel] = useState(null)
   const [err, setErr] = useState('')
@@ -16,12 +16,12 @@ export default function Nearby({ mine, loc, setLoc, seen, matches, onLike, onPas
 
   const people = useMemo(() => {
     if (!loc) return []
-    return PROFILES
-      .filter((p) => !seen.includes(p.id) || matches.includes(p.id))
+    return everyone
+      .filter((p) => p.lat != null && (!seen.includes(p.id) || matches.includes(p.id)))
       .map((p) => ({ ...p, d: km(loc, p) }))
       .filter((p) => p.d <= radius)
       .sort((a, b) => a.d - b.d)
-  }, [loc, radius, seen, matches])
+  }, [everyone, loc, radius, seen, matches])
   const person = people.find((p) => p.id === sel)
   const shared = (p) => p.interests.filter((i) => mine.includes(i)).length
 

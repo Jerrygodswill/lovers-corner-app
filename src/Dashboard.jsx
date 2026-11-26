@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { PROFILES, QUESTIONS } from './data'
+import { QUESTIONS } from './data'
 
 const TIPS = [
   'Meet in a public place for a first date and tell a friend where you’ll be.',
@@ -14,7 +14,7 @@ function Dot({ p, size = 44 }) {
   return <div className="avatar" aria-hidden="true" style={{ width: size, height: size, fontSize: size * 0.42, background: grad(p.hue) }}>{p.name[0]}</div>
 }
 
-export default function Dashboard({ profile, seen, matches, chats, onGo, onOpenChat, onEdit, plans, onCheckin, qa, onAnswer, onShareAnswer }) {
+export default function Dashboard({ people, profile, seen, matches, chats, onGo, onOpenChat, onEdit, plans, onCheckin, qa, onAnswer, onShareAnswer }) {
   const today = new Date().toISOString().slice(0, 10)
   const answered = qa && qa.day === today
   const [draft, setDraft] = useState(answered ? qa.text : '')
@@ -23,10 +23,10 @@ export default function Dashboard({ profile, seen, matches, chats, onGo, onOpenC
   const hour = new Date().getHours()
   const greet = hour < 12 ? 'Good morning' : hour < 18 ? 'Good afternoon' : 'Good evening'
 
-  const unseen = PROFILES.filter((p) => !seen.includes(p.id))
+  const unseen = people.filter((p) => !seen.includes(p.id))
   const shared = (p) => p.interests.filter((i) => profile.interests.includes(i)).length
   const picks = [...unseen].sort((a, b) => shared(b) - shared(a)).slice(0, 3)
-  const recent = matches.slice(-3).reverse().map((id) => PROFILES.find((p) => p.id === id))
+  const recent = matches.slice(-3).reverse().map((id) => people.find((p) => p.id === id)).filter(Boolean)
   const sent = Object.values(chats).flat().filter((m) => m.from === 'me').length
 
   const checks = [

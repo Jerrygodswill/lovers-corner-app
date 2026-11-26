@@ -5,6 +5,7 @@ import { THEMES, MODES, loadAppearance, applyAppearance } from './theme'
 import Icon, { MODE_ICONS, IconButton } from './Icon'
 import { supabase } from './supabaseClient'
 import { loadProfile, saveProfile } from './profileApi'
+import { loadPeople, swipe, isMatched, removeMatch } from './peopleApi'
 import PlanDate from './PlanDate'
 import Moments from './Moments'
 import Nearby from './Nearby'
@@ -24,18 +25,18 @@ function Avatar({ p, size = 56 }) {
     <div className="avatar" aria-hidden="true" style={{
       width: size, height: size, fontSize: size * 0.42,
       background: `linear-gradient(150deg, hsl(${p.hue} 60% 76%), hsl(${p.hue + 30} 50% 55%))`,
-    }}>{p.name[0]}</div>
+    }}>{p.photo ? <img src={p.photo} alt="" style={{ width: '100%', height: '100%', objectFit: 'cover', borderRadius: '50%' }} /> : p.name[0]}</div>
   )
 }
 
-function Discover({ mine, seen, loc, onLike, onPass, onReset }) {
-  const p = PROFILES.find((x) => !seen.includes(x.id))
+function Discover({ people, mine, seen, loc, onLike, onPass, onReset }) {
+  const p = people.find((x) => !seen.includes(x.id))
   if (!p) {
     return (
       <div className="empty">
         <h2>You’re all caught up</h2>
-        <p>New people join every day. Check your matches or start over.</p>
-        <button className="btn" onClick={onReset}>Start over</button>
+        <p>New people join every day. Check back soon or refresh.</p>
+        <button className="btn" onClick={onReset}>Refresh</button>
       </div>
     )
   }
@@ -43,8 +44,8 @@ function Discover({ mine, seen, loc, onLike, onPass, onReset }) {
   return (
     <article className="card">
       <div className="hero-avatar" style={{ background: `linear-gradient(150deg, hsl(${p.hue} 60% 76%), hsl(${p.hue + 30} 50% 55%))` }}>
-        <span>{p.name[0]}</span>
-        <small>{loc ? distLabel(km(loc, p)) : p.city}</small>
+        {p.photo ? <img className="hero-photo" src={p.photo} alt={`Photo of ${p.name}`} /> : <span>{p.name[0]}</span>}
+        <small>{loc && p.lat != null ? distLabel(km(loc, p)) : p.city}</small>
       </div>
       <div className="who"><h2>{p.name}, {p.age}</h2><span>{p.job}</span></div>
       <p className="bio">{p.bio}</p>
@@ -66,14 +67,15 @@ function Discover({ mine, seen, loc, onLike, onPass, onReset }) {
   )
 }
 
-function Matches({ matches, chats, onOpen, onUnmatch }) {
+function Matches({ people, matches, chats, onOpen, onUnmatch }) {
   if (!matches.length) {
     return <div className="empty"><h2>No matches yet</h2><p>Like a few people on Discover and they’ll show up here.</p></div>
   }
   return (
     <ul className="list">
       {matches.map((id) => {
-        const p = PROFILES.find((x) => x.id === id)
+        const p = people.find((x) => x.id === id)
+        if (!p) return null
         const last = (chats[id] || []).slice(-1)[0]
         return (
           <li key={id}>
@@ -89,8 +91,8 @@ function Matches({ matches, chats, onOpen, onUnmatch }) {
   )
 }
 
-function Chat({ id, messages, onSend, onBack, onUnmatch, mine, loc, listings, onPlan, toast }) {
-  const p = PROFILES.find((x) => x.id === id)
+function Chat({ people, id, messages, onSend, onBack, onUnmatch, mine, loc, listings, onPlan, toast }) {
+  const p = people.find((x) => x.id === id)
   const [text, setText] = useState('')
   const [planning, setPlanning] = useState(false)
   const common = p.interests.filter((i) => mine.includes(i))
@@ -213,19 +215,26 @@ export default function App() {
     loadProfile(session.user.id).then((p) => { if (alive) setProfile(p) })
     return () => { alive = false }
   }, [session?.user.id])
-  const [seen, setSeen] = useState(() => load('lc-seen', []))
-  const [matches, setMatches] = useState(() => load('lc-matches', []))
+
+  const reloadPeople = () => {
+    if (!session) return
+    loadPeople(session.user.id)
+      .then((r) => { setPeople(r.people); setSeen(r.seen); setMatches(r.matches) })
+      .catch((e) => console.error('Could not load people', e))
+  }
+  useEffect(() => { if (profile) reloadPeople() }, [session?.user.id, !!profile])
+  const [seen, setSeen] = useState([])
+  const [matches, setMatches] = useState([])
+  const [people, setPeople] = useState([])
   const [chats, setChats] = useState(() => load('lc-chats', {}))
   const [open, setOpen] = useState(null)
   const [toast, setToast] = useState('')
 
   useEffect(() => {
     try {
-      localStorage.setItem('lc-seen', JSON.stringify(seen))
-      localStorage.setItem('lc-matches', JSON.stringify(matches))
       localStorage.setItem('lc-chats', JSON.stringify(chats))
     } catch { /* storage unavailable */ }
-  }, [seen, matches, chats])
+  }, [chats])
 
   useEffect(() => {
     if (!toast) return
@@ -233,25 +242,40 @@ export default function App() {
     return () => clearTimeout(t)
   }, [toast])
 
-  const onLike = (p) => {
+  const onLike = async (p) => {
     setSeen((s) => [...s, p.id])
-    if (p.likesYou) {
-      setMatches((m) => (m.includes(p.id) ? m : [...m, p.id]))
-      setToast(`It’s a match with ${p.name}!`)
-      setBurst(true)
-      setTimeout(() => setBurst(false), 2400)
+    try {
+      await swipe(session.user.id, p.id, true)
+      if (await isMatched(session.user.id, p.id)) {
+        setMatches((m) => (m.includes(p.id) ? m : [...m, p.id]))
+        setToast(`It’s a match with ${p.name}!`)
+        setBurst(true)
+        setTimeout(() => setBurst(false), 2400)
+      }
+    } catch (e) {
+      console.error(e)
+      setSeen((s) => s.filter((x) => x !== p.id))
+      setToast('Couldn’t save that. Please try again.')
     }
   }
-  const onPass = (p) => setSeen((s) => [...s, p.id])
+  const onPass = async (p) => {
+    setSeen((s) => [...s, p.id])
+    try { await swipe(session.user.id, p.id, false) } catch (e) {
+      console.error(e)
+      setSeen((s) => s.filter((x) => x !== p.id))
+      setToast('Couldn’t save that. Please try again.')
+    }
+  }
   const onUnmatch = (id) => {
-    const p = PROFILES.find((x) => x.id === id)
+    const p = people.find((x) => x.id === id)
     if (!window.confirm(`Unmatch with ${p.name}? Your chat will be deleted and you won’t see each other again.`)) return
+    removeMatch(session.user.id, id).catch((e) => console.error(e))
     setMatches((m) => m.filter((x) => x !== id))
     setChats((c) => { const rest = { ...c }; delete rest[id]; return rest })
     setOpen(null)
     setToast(`You unmatched with ${p.name}`)
   }
-  const onReset = () => setSeen([])
+  const onReset = () => reloadPeople()
   const onPlan = (plan) => setPlans((x) => [...x, plan])
   const onCheckin = (id) => { setPlans(plans.map((x) => (x.id === id ? { ...x, checked: true } : x))); setToast('Glad you’re safe. Hope it went well!') }
   const onShareAnswer = (t) => {
@@ -293,7 +317,7 @@ export default function App() {
         <button className="me-btn" onClick={() => go('you')} aria-label="Your profile">{profile.photo ? <img src={profile.photo} alt="" /> : profile.name[0]}</button>
       </header>
       <main>
-        {tab === 'home' && <Dashboard profile={profile} seen={seen} matches={matches} chats={chats} onGo={go} plans={plans} onCheckin={onCheckin} qa={qa} onAnswer={setQa} onShareAnswer={onShareAnswer} onEdit={() => setEditing(true)} onOpenChat={(id) => { setTab('matches'); setOpen(id) }} />}
+        {tab === 'home' && <Dashboard people={people} profile={profile} seen={seen} matches={matches} chats={chats} onGo={go} plans={plans} onCheckin={onCheckin} qa={qa} onAnswer={setQa} onShareAnswer={onShareAnswer} onEdit={() => setEditing(true)} onOpenChat={(id) => { setTab('matches'); setOpen(id) }} />}
         {tab === 'discover' && (
           <>
             <div className="seg" role="group" aria-label="Discover view">
@@ -301,16 +325,16 @@ export default function App() {
               <button className={dview === 'map' ? 'on' : ''} aria-pressed={dview === 'map'} onClick={() => setDview('map')}><Icon name="pin" size={16} />Map</button>
             </div>
             {dview === 'cards'
-              ? <Discover mine={mine} seen={seen} loc={loc} onLike={onLike} onPass={onPass} onReset={onReset} />
-              : <Nearby mine={mine} loc={loc} setLoc={setLoc} seen={seen} matches={matches} onLike={onLike} onPass={onPass} onOpenChat={(id) => { setTab('matches'); setOpen(id) }} />}
+              ? <Discover people={people} mine={mine} seen={seen} loc={loc} onLike={onLike} onPass={onPass} onReset={onReset} />
+              : <Nearby people={people} mine={mine} loc={loc} setLoc={setLoc} seen={seen} matches={matches} onLike={onLike} onPass={onPass} onOpenChat={(id) => { setTab('matches'); setOpen(id) }} />}
           </>
         )}
         {tab === 'communities' && <Communities comms={comms} setComms={setComms} profile={profile} mine={mine} toast={setToast} />}
         {tab === 'moments' && <Moments profile={profile} posts={posts} setPosts={setPosts} toast={setToast} />}
         {tab === 'market' && <Market profile={profile} listings={listings} setListings={setListings} saved={saved} setSaved={setSaved} toast={setToast} />}
-        {tab === 'matches' && (open
-          ? <Chat id={open} messages={chats[open] || []} onSend={onSend} onBack={() => setOpen(null)} onUnmatch={onUnmatch} mine={mine} loc={loc} listings={listings} onPlan={onPlan} toast={setToast} />
-          : <Matches matches={matches} chats={chats} onOpen={setOpen} onUnmatch={onUnmatch} />)}
+        {tab === 'matches' && (open && people.some((x) => x.id === open)
+          ? <Chat people={people} id={open} messages={chats[open] || []} onSend={onSend} onBack={() => setOpen(null)} onUnmatch={onUnmatch} mine={mine} loc={loc} listings={listings} onPlan={onPlan} toast={setToast} />
+          : <Matches people={people} matches={matches} chats={chats} onOpen={setOpen} onUnmatch={onUnmatch} />)}
         {tab === 'you' && <You look={look} setLook={setLook} profile={profile} account={account} onEdit={() => setEditing(true)} onSignOut={() => { supabase.auth.signOut(); setView('home'); setTab('home') }} onDelete={() => { if (window.confirm('Delete your account and all saved data on this device? This can’t be undone.')) { supabase.from('profiles').delete().eq('id', session.user.id).then(() => supabase.auth.signOut()); setProfile(null); setSeen([]); setMatches([]); setChats({}); setPosts(SEED_POSTS); setListings(SEED_LISTINGS); setSaved([]); setLoc(null); setComms(SEED_COMMS); setPlans([]); setQa(null); setView('home'); setTab('home') } }} />}
       </main>
       {burst && <div className="burst" aria-hidden="true">{Array.from({ length: 14 }, (_, i) => <span key={i} style={{ '--i': i }}>♥</span>)}</div>}
