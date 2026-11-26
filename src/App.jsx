@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react'
+import { useState, useEffect, useRef } from 'react'
 import { PROFILES, REPLIES, SEED_POSTS, SEED_LISTINGS, SEED_COMMS, ICEBREAKERS } from './data'
 import Communities from './Communities'
 import { THEMES, MODES, loadAppearance, applyAppearance } from './theme'
@@ -6,6 +6,7 @@ import Icon, { MODE_ICONS, IconButton } from './Icon'
 import { supabase } from './supabaseClient'
 import { loadProfile, saveProfile } from './profileApi'
 import { loadPeople, swipe, isMatched, removeMatch } from './peopleApi'
+import { loadAllMessages, groupMessages, sendMessage, toMsg } from './chatApi'
 import PlanDate from './PlanDate'
 import Moments from './Moments'
 import Nearby from './Nearby'
@@ -95,6 +96,8 @@ function Chat({ people, id, messages, onSend, onBack, onUnmatch, mine, loc, list
   const p = people.find((x) => x.id === id)
   const [text, setText] = useState('')
   const [planning, setPlanning] = useState(false)
+  const listRef = useRef(null)
+  useEffect(() => { if (listRef.current) listRef.current.scrollTop = listRef.current.scrollHeight }, [messages.length, planning])
   const common = p.interests.filter((i) => mine.includes(i))
   const starters = [...common.map((i) => ICEBREAKERS[i]).filter(Boolean), 'What’s the best part of your week so far?'].slice(0, 3)
   const submit = (e) => {
@@ -107,14 +110,14 @@ function Chat({ people, id, messages, onSend, onBack, onUnmatch, mine, loc, list
     <section className="chat">
       <header><IconButton name="arrow-left" label="Back to matches" className="sm" onClick={onBack} /><Avatar p={p} size={40} /><strong>{p.name}</strong><IconButton name="calendar" label="Plan a date" className="sm plan" onClick={() => setPlanning(true)} /><IconButton name="user-x" label="Unmatch" className="sm unmatch" onClick={() => onUnmatch(id)} /></header>
       {planning ? <PlanDate p={p} loc={loc} listings={listings} onClose={() => setPlanning(false)} onSend={(t) => onSend(id, t)} onPlan={onPlan} toast={toast} /> : <>
-      <div className="msgs" aria-live="polite">
+      <div className="msgs" aria-live="polite" ref={listRef}>
         {messages.length === 0 && (
           <div className="starters">
             <p className="hint">You matched with {p.name}{common.length ? ` over ${common.join(', ')}` : ''}. Break the ice!</p>
             <div className="chips">{starters.map((s) => <button key={s} className="chip" onClick={() => setText(s)}>{s}</button>)}</div>
           </div>
         )}
-        {messages.map((m, i) => <p key={i} className={'msg ' + m.from}>{m.text}</p>)}
+        {messages.map((m, i) => <p key={m.id || i} className={'msg ' + m.from + (m.pending ? ' pending' : '')}>{m.text}</p>)}
       </div>
       <form onSubmit={submit}>
         <input value={text} onChange={(e) => setText(e.target.value)} placeholder="Write a message" aria-label="Message" />
@@ -219,22 +222,40 @@ export default function App() {
   const reloadPeople = () => {
     if (!session) return
     loadPeople(session.user.id)
-      .then((r) => { setPeople(r.people); setSeen(r.seen); setMatches(r.matches) })
+      .then(async (r) => {
+        setPeople(r.people); setSeen(r.seen); setMatches(r.matches); setMatchIds(r.matchIds)
+        setChats(groupMessages(await loadAllMessages(), r.matchIds, session.user.id))
+      })
       .catch((e) => console.error('Could not load people', e))
   }
   useEffect(() => { if (profile) reloadPeople() }, [session?.user.id, !!profile])
+
+  // live updates: new messages and new matches arrive without reloading
+  useEffect(() => {
+    if (!profile || !session) return
+    const myId = session.user.id
+    const ch = supabase.channel('lc-live')
+      .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'messages' }, (payload) => {
+        const row = payload.new
+        if (row.sender === myId) return // my own messages are added when sending
+        const other = Object.keys(matchIdsRef.current).find((k) => matchIdsRef.current[k] === row.match_id)
+        if (!other) { reloadPeople(); return }
+        setChats((c) => ((c[other] || []).some((m) => m.id === row.id) ? c : { ...c, [other]: [...(c[other] || []), toMsg(row, myId)] }))
+      })
+      .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'matches' }, () => reloadPeople())
+      .subscribe()
+    return () => { supabase.removeChannel(ch) }
+  }, [session?.user.id, !!profile])
   const [seen, setSeen] = useState([])
   const [matches, setMatches] = useState([])
   const [people, setPeople] = useState([])
-  const [chats, setChats] = useState(() => load('lc-chats', {}))
+  const [matchIds, setMatchIds] = useState({})
+  const matchIdsRef = useRef({})
+  matchIdsRef.current = matchIds
+  const [chats, setChats] = useState({})
   const [open, setOpen] = useState(null)
   const [toast, setToast] = useState('')
 
-  useEffect(() => {
-    try {
-      localStorage.setItem('lc-chats', JSON.stringify(chats))
-    } catch { /* storage unavailable */ }
-  }, [chats])
 
   useEffect(() => {
     if (!toast) return
@@ -283,15 +304,19 @@ export default function App() {
     setToast('Shared to Moments')
   }
 
-  const onSend = (id, text) => {
-    setChats((c) => ({ ...c, [id]: [...(c[id] || []), { from: 'me', text }] }))
-    setTimeout(() => {
-      setChats((c) => {
-        const list = c[id] || []
-        const reply = REPLIES[Math.floor(list.length / 2) % REPLIES.length]
-        return { ...c, [id]: [...list, { from: 'them', text: reply }] }
-      })
-    }, 1100)
+  const onSend = async (id, text) => {
+    const matchId = matchIds[id]
+    if (!matchId) return
+    const tempId = `tmp-${Date.now()}`
+    setChats((c) => ({ ...c, [id]: [...(c[id] || []), { id: tempId, from: 'me', text, ts: Date.now(), pending: true }] }))
+    try {
+      const row = await sendMessage(matchId, session.user.id, text)
+      setChats((c) => ({ ...c, [id]: (c[id] || []).map((m) => (m.id === tempId ? toMsg(row, session.user.id) : m)) }))
+    } catch (e) {
+      console.error(e)
+      setChats((c) => ({ ...c, [id]: (c[id] || []).filter((m) => m.id !== tempId) }))
+      setToast('Message not sent. Please try again.')
+    }
   }
 
   const go = (t) => { setTab(t); setOpen(null) }

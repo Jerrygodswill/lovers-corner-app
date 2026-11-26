@@ -19,13 +19,14 @@ export const loadPeople = async (myId) => {
   const [profiles, swipes, matches] = await Promise.all([
     supabase.from('profiles').select('*').neq('id', myId),
     supabase.from('swipes').select('target').eq('swiper', myId),
-    supabase.from('matches').select('user_a,user_b'),
+    supabase.from('matches').select('id,user_a,user_b'),
   ])
   if (profiles.error) throw profiles.error
   return {
     people: await Promise.all((profiles.data || []).map(toPerson)),
     seen: (swipes.data || []).map((x) => x.target),
     matches: (matches.data || []).map((m) => (m.user_a === myId ? m.user_b : m.user_a)),
+    matchIds: Object.fromEntries((matches.data || []).map((m) => [m.user_a === myId ? m.user_b : m.user_a, m.id])),
   }
 }
 
