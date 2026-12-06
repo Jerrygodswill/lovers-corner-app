@@ -5,7 +5,7 @@ import { AREAS } from './data'
 import { km, distLabel, grad } from './utils'
 import { IconButton } from './Icon'
 
-export default function Nearby({ people: everyone, mine, loc, setLoc, seen, matches, onLike, onPass, onOpenChat }) {
+export default function Nearby({ people: everyone, distances, mine, loc, setLoc, seen, matches, onLike, onPass, onOpenChat }) {
   const [radius, setRadius] = useState(15)
   const [sel, setSel] = useState(null)
   const [err, setErr] = useState('')
@@ -17,11 +17,11 @@ export default function Nearby({ people: everyone, mine, loc, setLoc, seen, matc
   const people = useMemo(() => {
     if (!loc) return []
     return everyone
-      .filter((p) => p.lat != null && (!seen.includes(p.id) || matches.includes(p.id)))
-      .map((p) => ({ ...p, d: km(loc, p) }))
+      .filter((p) => distances[p.id] != null && (!seen.includes(p.id) || matches.includes(p.id)))
+      .map((p) => ({ ...p, d: distances[p.id] }))
       .filter((p) => p.d <= radius)
       .sort((a, b) => a.d - b.d)
-  }, [everyone, loc, radius, seen, matches])
+  }, [everyone, distances, loc, radius, seen, matches])
   const person = people.find((p) => p.id === sel)
   const shared = (p) => p.interests.filter((i) => mine.includes(i)).length
 
@@ -59,15 +59,7 @@ export default function Nearby({ people: everyone, mine, loc, setLoc, seen, matc
     const ink = css.getPropertyValue('--ink').trim()
     L.circle([loc.lat, loc.lng], { radius: radius * 1000, color: brand, weight: 1.5, fillOpacity: 0.07 }).addTo(layer)
     L.circleMarker([loc.lat, loc.lng], { radius: 7, color: '#fff', weight: 2, fillColor: ink, fillOpacity: 1 }).bindTooltip('You (approximate area)').addTo(layer)
-    people.forEach((p) => {
-      const el = document.createElement('span')
-      el.className = 'pin' + (p.id === sel ? ' sel' : '')
-      el.textContent = p.name[0]
-      el.style.background = grad(p.hue)
-      L.marker([p.lat, p.lng], { icon: L.divIcon({ className: 'pin-wrap', html: el, iconSize: [38, 38], iconAnchor: [19, 19] }), title: p.name })
-        .on('click', () => setSel(p.id)).addTo(layer)
-    })
-  }, [loc, radius, people, sel])
+  }, [loc, radius])
 
   // zoom to the chosen radius
   useEffect(() => {
@@ -112,6 +104,7 @@ export default function Nearby({ people: everyone, mine, loc, setLoc, seen, matc
         </section>
       )}
 
+      <p className="notice">People are shown by distance only. Nobody’s position appears on the map, and yours is never shared exactly.</p>
       <p className="muted small count">{people.length} {people.length === 1 ? 'person' : 'people'} within {radius} km</p>
       {people.length === 0 && <p className="muted">No one in range yet. Try a larger distance or a different area.</p>}
       <ul className="list">

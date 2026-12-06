@@ -10,6 +10,7 @@ import { loadAllMessages, groupMessages, sendMessage, toMsg, loadReads, groupRea
 import PlanDate from './PlanDate'
 import SafetySheet from './SafetySheet'
 import { blockUser, reportUser } from './safetyApi'
+import { saveLocation, clearLocation, loadMyLocation, loadDistances } from './locationApi'
 import Moments from './Moments'
 import Nearby from './Nearby'
 import { km, distLabel } from './utils'
@@ -32,7 +33,7 @@ function Avatar({ p, size = 56 }) {
   )
 }
 
-function Discover({ people, mine, seen, loc, onLike, onPass, onReset }) {
+function Discover({ people, distances, mine, seen, loc, onLike, onPass, onReset }) {
   const p = people.find((x) => !seen.includes(x.id))
   if (!p) {
     return (
@@ -48,7 +49,7 @@ function Discover({ people, mine, seen, loc, onLike, onPass, onReset }) {
     <article className="card">
       <div className="hero-avatar" style={{ background: `linear-gradient(150deg, hsl(${p.hue} 60% 76%), hsl(${p.hue + 30} 50% 55%))` }}>
         {p.photo ? <img className="hero-photo" src={p.photo} alt={`Photo of ${p.name}`} /> : <span>{p.name[0]}</span>}
-        <small>{loc && p.lat != null ? distLabel(km(loc, p)) : p.city}</small>
+        <small>{distances[p.id] != null ? distLabel(distances[p.id]) : p.city}</small>
       </div>
       <div className="who"><h2>{p.name}, {p.age}</h2><span>{p.job}</span></div>
       <p className="bio">{p.bio}</p>
@@ -237,6 +238,11 @@ export default function App() {
         const [msgs, rds] = await Promise.all([loadAllMessages(), loadReads()])
         setChats(groupMessages(msgs, r.matchIds, session.user.id))
         setReads(groupReads(rds, r.matchIds))
+        const savedLoc = await loadMyLocation(session.user.id)
+        let have = loc
+        if (savedLoc && !loc) { setLoc(savedLoc); have = savedLoc }
+        else if (loc && !savedLoc) { await saveLocation(session.user.id, loc).catch((e) => console.error(e)) }
+        setDistances(have ? await loadDistances() : {})
       })
       .catch((e) => console.error('Could not load people', e))
   }
@@ -270,6 +276,7 @@ export default function App() {
   const [people, setPeople] = useState([])
   const [matchIds, setMatchIds] = useState({})
   const [reads, setReads] = useState({})
+  const [distances, setDistances] = useState({})
   const [alerts, setAlerts] = useState(() => ('Notification' in window ? Notification.permission : 'unsupported'))
   const matchIdsRef = useRef({})
   matchIdsRef.current = matchIds
@@ -380,6 +387,14 @@ export default function App() {
     markRead(session.user.id, matchIds[open], last.ts).catch((e) => console.error(e))
   }, [tab, open, chats])
 
+  const changeLoc = (v) => {
+    setLoc(v)
+    if (!session) return
+    const op = v ? saveLocation(session.user.id, v) : clearLocation(session.user.id)
+    op.then(() => (v ? loadDistances().then(setDistances) : setDistances({})))
+      .catch((e) => { console.error(e); setToast('Couldn’t save your location. Please try again.') })
+  }
+
   const onEnableAlerts = async () => { setAlerts(await Notification.requestPermission()) }
 
   if (session === undefined || (session && profile === undefined)) {
@@ -411,8 +426,8 @@ export default function App() {
               <button className={dview === 'map' ? 'on' : ''} aria-pressed={dview === 'map'} onClick={() => setDview('map')}><Icon name="pin" size={16} />Map</button>
             </div>
             {dview === 'cards'
-              ? <Discover people={people} mine={mine} seen={seen} loc={loc} onLike={onLike} onPass={onPass} onReset={onReset} />
-              : <Nearby people={people} mine={mine} loc={loc} setLoc={setLoc} seen={seen} matches={matches} onLike={onLike} onPass={onPass} onOpenChat={(id) => { setTab('matches'); setOpen(id) }} />}
+              ? <Discover people={people} distances={distances} mine={mine} seen={seen} loc={loc} onLike={onLike} onPass={onPass} onReset={onReset} />
+              : <Nearby people={people} mine={mine} loc={loc} setLoc={changeLoc} distances={distances} seen={seen} matches={matches} onLike={onLike} onPass={onPass} onOpenChat={(id) => { setTab('matches'); setOpen(id) }} />}
           </>
         )}
         {tab === 'communities' && <Communities comms={comms} setComms={setComms} profile={profile} mine={mine} toast={setToast} />}
@@ -421,7 +436,7 @@ export default function App() {
         {tab === 'matches' && (open && people.some((x) => x.id === open)
           ? <Chat people={people} id={open} messages={chats[open] || []} onSend={onSend} onBack={() => setOpen(null)} onUnmatch={onUnmatch} onBlock={onBlock} onReport={onReport} mine={mine} loc={loc} listings={listings} onPlan={onPlan} toast={setToast} />
           : <Matches unread={unreadFor} people={people} matches={matches} chats={chats} onOpen={setOpen} onUnmatch={onUnmatch} />)}
-        {tab === 'you' && <You alerts={alerts} onEnableAlerts={onEnableAlerts} look={look} setLook={setLook} profile={profile} account={account} onEdit={() => setEditing(true)} onSignOut={() => { supabase.auth.signOut(); setView('home'); setTab('home') }} onDelete={() => { if (window.confirm('Delete your account and all saved data on this device? This can’t be undone.')) { supabase.from('profiles').delete().eq('id', session.user.id).then(() => supabase.auth.signOut()); setProfile(null); setSeen([]); setMatches([]); setChats({}); setPosts(SEED_POSTS); setListings(SEED_LISTINGS); setSaved([]); setLoc(null); setComms(SEED_COMMS); setPlans([]); setQa(null); setView('home'); setTab('home') } }} />}
+        {tab === 'you' && <You alerts={alerts} onEnableAlerts={onEnableAlerts} look={look} setLook={setLook} profile={profile} account={account} onEdit={() => setEditing(true)} onSignOut={() => { supabase.auth.signOut(); setView('home'); setTab('home') }} onDelete={() => { if (window.confirm('Delete your account and all saved data on this device? This can’t be undone.')) { clearLocation(session.user.id).catch(() => {}); supabase.from('profiles').delete().eq('id', session.user.id).then(() => supabase.auth.signOut()); setProfile(null); setSeen([]); setMatches([]); setChats({}); setPosts(SEED_POSTS); setListings(SEED_LISTINGS); setSaved([]); setLoc(null); setComms(SEED_COMMS); setPlans([]); setQa(null); setView('home'); setTab('home') } }} />}
       </main>
       {burst && <div className="burst" aria-hidden="true">{Array.from({ length: 14 }, (_, i) => <span key={i} style={{ '--i': i }}>♥</span>)}</div>}
       {toast && <div className="toast" role="status">{toast}</div>}
