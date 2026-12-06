@@ -8,6 +8,8 @@ import { loadProfile, saveProfile } from './profileApi'
 import { loadPeople, swipe, isMatched, removeMatch } from './peopleApi'
 import { loadAllMessages, groupMessages, sendMessage, toMsg } from './chatApi'
 import PlanDate from './PlanDate'
+import SafetySheet from './SafetySheet'
+import { blockUser, reportUser } from './safetyApi'
 import Moments from './Moments'
 import Nearby from './Nearby'
 import { km, distLabel } from './utils'
@@ -92,10 +94,11 @@ function Matches({ people, matches, chats, onOpen, onUnmatch }) {
   )
 }
 
-function Chat({ people, id, messages, onSend, onBack, onUnmatch, mine, loc, listings, onPlan, toast }) {
+function Chat({ people, id, messages, onSend, onBack, onUnmatch, onBlock, onReport, mine, loc, listings, onPlan, toast }) {
   const p = people.find((x) => x.id === id)
   const [text, setText] = useState('')
   const [planning, setPlanning] = useState(false)
+  const [safety, setSafety] = useState(false)
   const listRef = useRef(null)
   useEffect(() => { if (listRef.current) listRef.current.scrollTop = listRef.current.scrollHeight }, [messages.length, planning])
   const common = p.interests.filter((i) => mine.includes(i))
@@ -108,8 +111,8 @@ function Chat({ people, id, messages, onSend, onBack, onUnmatch, mine, loc, list
   }
   return (
     <section className="chat">
-      <header><IconButton name="arrow-left" label="Back to matches" className="sm" onClick={onBack} /><Avatar p={p} size={40} /><strong>{p.name}</strong><IconButton name="calendar" label="Plan a date" className="sm plan" onClick={() => setPlanning(true)} /><IconButton name="user-x" label="Unmatch" className="sm unmatch" onClick={() => onUnmatch(id)} /></header>
-      {planning ? <PlanDate p={p} loc={loc} listings={listings} onClose={() => setPlanning(false)} onSend={(t) => onSend(id, t)} onPlan={onPlan} toast={toast} /> : <>
+      <header><IconButton name="arrow-left" label="Back to matches" className="sm" onClick={onBack} /><Avatar p={p} size={40} /><strong>{p.name}</strong><IconButton name="calendar" label="Plan a date" className="sm plan" onClick={() => setPlanning(true)} /><IconButton name="shield" label="Safety: unmatch, block or report" className="sm unmatch" onClick={() => setSafety(true)} /></header>
+      {planning ? <PlanDate p={p} loc={loc} listings={listings} onClose={() => setPlanning(false)} onSend={(t) => onSend(id, t)} onPlan={onPlan} toast={toast} /> : safety ? <SafetySheet p={p} onClose={() => setSafety(false)} onUnmatch={() => onUnmatch(id)} onBlock={() => onBlock(id)} onReport={(r, d, b) => onReport(id, r, d, b).then(() => setSafety(false))} /> : <>
       <div className="msgs" aria-live="polite" ref={listRef}>
         {messages.length === 0 && (
           <div className="starters">
@@ -296,6 +299,23 @@ export default function App() {
     setOpen(null)
     setToast(`You unmatched with ${p.name}`)
   }
+  const onBlock = async (id) => {
+    try { await blockUser(session.user.id, id) } catch (e) {
+      console.error(e)
+      setToast('Couldn’t block that person. Please try again.')
+      return
+    }
+    setMatches((m) => m.filter((x) => x !== id))
+    setPeople((ps) => ps.filter((x) => x.id !== id))
+    setChats((c) => { const rest = { ...c }; delete rest[id]; return rest })
+    setOpen(null)
+    setToast('Blocked. You won’t see each other again.')
+  }
+  const onReport = async (id, reason, details, alsoBlock) => {
+    await reportUser(session.user.id, id, reason, details)
+    if (alsoBlock) await onBlock(id)
+    else setToast('Report sent. Thank you for keeping Lovers Corner safe.')
+  }
   const onReset = () => reloadPeople()
   const onPlan = (plan) => setPlans((x) => [...x, plan])
   const onCheckin = (id) => { setPlans(plans.map((x) => (x.id === id ? { ...x, checked: true } : x))); setToast('Glad you’re safe. Hope it went well!') }
@@ -358,7 +378,7 @@ export default function App() {
         {tab === 'moments' && <Moments profile={profile} posts={posts} setPosts={setPosts} toast={setToast} />}
         {tab === 'market' && <Market profile={profile} listings={listings} setListings={setListings} saved={saved} setSaved={setSaved} toast={setToast} />}
         {tab === 'matches' && (open && people.some((x) => x.id === open)
-          ? <Chat people={people} id={open} messages={chats[open] || []} onSend={onSend} onBack={() => setOpen(null)} onUnmatch={onUnmatch} mine={mine} loc={loc} listings={listings} onPlan={onPlan} toast={setToast} />
+          ? <Chat people={people} id={open} messages={chats[open] || []} onSend={onSend} onBack={() => setOpen(null)} onUnmatch={onUnmatch} onBlock={onBlock} onReport={onReport} mine={mine} loc={loc} listings={listings} onPlan={onPlan} toast={setToast} />
           : <Matches people={people} matches={matches} chats={chats} onOpen={setOpen} onUnmatch={onUnmatch} />)}
         {tab === 'you' && <You look={look} setLook={setLook} profile={profile} account={account} onEdit={() => setEditing(true)} onSignOut={() => { supabase.auth.signOut(); setView('home'); setTab('home') }} onDelete={() => { if (window.confirm('Delete your account and all saved data on this device? This can’t be undone.')) { supabase.from('profiles').delete().eq('id', session.user.id).then(() => supabase.auth.signOut()); setProfile(null); setSeen([]); setMatches([]); setChats({}); setPosts(SEED_POSTS); setListings(SEED_LISTINGS); setSaved([]); setLoc(null); setComms(SEED_COMMS); setPlans([]); setQa(null); setView('home'); setTab('home') } }} />}
       </main>
