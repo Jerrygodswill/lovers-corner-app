@@ -6,7 +6,7 @@ import Icon, { MODE_ICONS, IconButton } from './Icon'
 import { supabase } from './supabaseClient'
 import { loadProfile, saveProfile } from './profileApi'
 import { loadPeople, swipe, isMatched, removeMatch } from './peopleApi'
-import { loadAllMessages, groupMessages, sendMessage, toMsg } from './chatApi'
+import { loadAllMessages, groupMessages, sendMessage, toMsg, loadReads, groupReads, markRead } from './chatApi'
 import PlanDate from './PlanDate'
 import SafetySheet from './SafetySheet'
 import { blockUser, reportUser } from './safetyApi'
@@ -70,7 +70,7 @@ function Discover({ people, mine, seen, loc, onLike, onPass, onReset }) {
   )
 }
 
-function Matches({ people, matches, chats, onOpen, onUnmatch }) {
+function Matches({ people, matches, chats, unread, onOpen, onUnmatch }) {
   if (!matches.length) {
     return <div className="empty"><h2>No matches yet</h2><p>Like a few people on Discover and they’ll show up here.</p></div>
   }
@@ -80,11 +80,13 @@ function Matches({ people, matches, chats, onOpen, onUnmatch }) {
         const p = people.find((x) => x.id === id)
         if (!p) return null
         const last = (chats[id] || []).slice(-1)[0]
+        const n = unread(id)
         return (
           <li key={id}>
-            <button className="row" onClick={() => onOpen(id)}>
+            <button className={'row' + (n ? ' has-unread' : '')} onClick={() => onOpen(id)}>
               <Avatar p={p} />
               <span><strong>{p.name}</strong><small>{last ? last.text : 'Say hi and start the conversation'}</small></span>
+              {n > 0 && <b className="unread" aria-label={`${n} unread`}>{n}</b>}
             </button>
             <IconButton name="user-x" label={`Unmatch ${p.name}`} className="sm" onClick={() => onUnmatch(id)} />
           </li>
@@ -131,7 +133,7 @@ function Chat({ people, id, messages, onSend, onBack, onUnmatch, onBlock, onRepo
   )
 }
 
-function You({ profile, account, onEdit, onSignOut, onDelete, look, setLook }) {
+function You({ profile, account, onEdit, onSignOut, onDelete, look, setLook, alerts, onEnableAlerts }) {
   return (
     <div className="you">
       <div className="me">
@@ -143,6 +145,11 @@ function You({ profile, account, onEdit, onSignOut, onDelete, look, setLook }) {
       <p className="bio">{profile.bio}</p>
       <div className="chips">{profile.interests.map((i) => <span key={i} className="chip on">{i}</span>)}</div>
       <p className="muted small">Looking for: {profile.lookingFor}. Signed in as {account.email}.</p>
+      <section className="panel">
+        <h3>Message alerts</h3>
+        <p className="muted small">{alerts === 'unsupported' ? 'Your browser doesn’t support alerts.' : alerts === 'granted' ? 'On. You’ll get an alert when someone writes while Lovers Corner is open in another tab.' : alerts === 'denied' ? 'Blocked in your browser settings. Allow notifications for this site to turn them on.' : 'Get an alert when someone writes while Lovers Corner is open in another tab.'}</p>
+        {alerts === 'default' && <button className="btn sm" onClick={onEnableAlerts}>Turn on alerts</button>}
+      </section>
       <section className="panel appearance">
         <h3>Appearance</h3>
         <div className="seg" role="group" aria-label="Color mode">
@@ -227,7 +234,9 @@ export default function App() {
     loadPeople(session.user.id)
       .then(async (r) => {
         setPeople(r.people); setSeen(r.seen); setMatches(r.matches); setMatchIds(r.matchIds)
-        setChats(groupMessages(await loadAllMessages(), r.matchIds, session.user.id))
+        const [msgs, rds] = await Promise.all([loadAllMessages(), loadReads()])
+        setChats(groupMessages(msgs, r.matchIds, session.user.id))
+        setReads(groupReads(rds, r.matchIds))
       })
       .catch((e) => console.error('Could not load people', e))
   }
@@ -243,6 +252,13 @@ export default function App() {
         if (row.sender === myId) return // my own messages are added when sending
         const other = Object.keys(matchIdsRef.current).find((k) => matchIdsRef.current[k] === row.match_id)
         if (!other) { reloadPeople(); return }
+        const v = viewRef.current
+        if (!(v.tab === 'matches' && v.open === other && !document.hidden)) {
+          const who = (peopleRef.current.find((x) => x.id === other) || {}).name || 'Someone'
+          if (document.hidden && 'Notification' in window && Notification.permission === 'granted') {
+            new Notification(`New message from ${who}`, { body: 'Open Lovers Corner to read it.', tag: row.match_id })
+          } else if (!document.hidden) setToast(`New message from ${who}`)
+        }
         setChats((c) => ((c[other] || []).some((m) => m.id === row.id) ? c : { ...c, [other]: [...(c[other] || []), toMsg(row, myId)] }))
       })
       .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'matches' }, () => reloadPeople())
@@ -253,6 +269,8 @@ export default function App() {
   const [matches, setMatches] = useState([])
   const [people, setPeople] = useState([])
   const [matchIds, setMatchIds] = useState({})
+  const [reads, setReads] = useState({})
+  const [alerts, setAlerts] = useState(() => ('Notification' in window ? Notification.permission : 'unsupported'))
   const matchIdsRef = useRef({})
   matchIdsRef.current = matchIds
   const [chats, setChats] = useState({})
@@ -341,6 +359,29 @@ export default function App() {
 
   const go = (t) => { setTab(t); setOpen(null) }
 
+  const viewRef = useRef({})
+  viewRef.current = { tab, open }
+  const peopleRef = useRef([])
+  peopleRef.current = people
+
+  const unreadFor = (id) => (chats[id] || []).filter((m) => m.from === 'them' && m.ts > (reads[id] || 0)).length
+  const unreadTotal = matches.reduce((n, id) => n + unreadFor(id), 0)
+
+  useEffect(() => {
+    document.title = unreadTotal > 0 ? `(${unreadTotal}) Lovers Corner` : 'Lovers Corner'
+  }, [unreadTotal])
+
+  // opening a chat (or receiving a message while it's open) marks it as read
+  useEffect(() => {
+    if (tab !== 'matches' || !open || !session) return
+    const last = [...(chats[open] || [])].reverse().find((m) => m.from === 'them' && typeof m.ts === 'number')
+    if (!last || last.ts <= (reads[open] || 0) || !matchIds[open]) return
+    setReads((r) => ({ ...r, [open]: last.ts }))
+    markRead(session.user.id, matchIds[open], last.ts).catch((e) => console.error(e))
+  }, [tab, open, chats])
+
+  const onEnableAlerts = async () => { setAlerts(await Notification.requestPermission()) }
+
   if (session === undefined || (session && profile === undefined)) {
     return <div className="app gate"><main><p className="muted">Loading…</p></main></div>
   }
@@ -379,15 +420,15 @@ export default function App() {
         {tab === 'market' && <Market profile={profile} listings={listings} setListings={setListings} saved={saved} setSaved={setSaved} toast={setToast} />}
         {tab === 'matches' && (open && people.some((x) => x.id === open)
           ? <Chat people={people} id={open} messages={chats[open] || []} onSend={onSend} onBack={() => setOpen(null)} onUnmatch={onUnmatch} onBlock={onBlock} onReport={onReport} mine={mine} loc={loc} listings={listings} onPlan={onPlan} toast={setToast} />
-          : <Matches people={people} matches={matches} chats={chats} onOpen={setOpen} onUnmatch={onUnmatch} />)}
-        {tab === 'you' && <You look={look} setLook={setLook} profile={profile} account={account} onEdit={() => setEditing(true)} onSignOut={() => { supabase.auth.signOut(); setView('home'); setTab('home') }} onDelete={() => { if (window.confirm('Delete your account and all saved data on this device? This can’t be undone.')) { supabase.from('profiles').delete().eq('id', session.user.id).then(() => supabase.auth.signOut()); setProfile(null); setSeen([]); setMatches([]); setChats({}); setPosts(SEED_POSTS); setListings(SEED_LISTINGS); setSaved([]); setLoc(null); setComms(SEED_COMMS); setPlans([]); setQa(null); setView('home'); setTab('home') } }} />}
+          : <Matches unread={unreadFor} people={people} matches={matches} chats={chats} onOpen={setOpen} onUnmatch={onUnmatch} />)}
+        {tab === 'you' && <You alerts={alerts} onEnableAlerts={onEnableAlerts} look={look} setLook={setLook} profile={profile} account={account} onEdit={() => setEditing(true)} onSignOut={() => { supabase.auth.signOut(); setView('home'); setTab('home') }} onDelete={() => { if (window.confirm('Delete your account and all saved data on this device? This can’t be undone.')) { supabase.from('profiles').delete().eq('id', session.user.id).then(() => supabase.auth.signOut()); setProfile(null); setSeen([]); setMatches([]); setChats({}); setPosts(SEED_POSTS); setListings(SEED_LISTINGS); setSaved([]); setLoc(null); setComms(SEED_COMMS); setPlans([]); setQa(null); setView('home'); setTab('home') } }} />}
       </main>
       {burst && <div className="burst" aria-hidden="true">{Array.from({ length: 14 }, (_, i) => <span key={i} style={{ '--i': i }}>♥</span>)}</div>}
       {toast && <div className="toast" role="status">{toast}</div>}
       <nav className="tabs" aria-label="Main">
         {[['home', 'Home', 'home'], ['discover', 'Discover', 'compass'], ['moments', 'Moments', 'image'], ['market', 'Market', 'bag'], ['communities', 'Groups', 'users'], ['matches', 'Matches', 'heart']].map(([k, label, icon]) => (
           <button key={k} className={tab === k ? 'active' : ''} aria-current={tab === k ? 'page' : undefined} onClick={() => go(k)}>
-            <span className="ti"><Icon name={icon} />{k === 'matches' && matches.length > 0 && <b className="badge" aria-label={`${matches.length} matches`}>{matches.length}</b>}</span>
+            <span className="ti"><Icon name={icon} />{k === 'matches' && unreadTotal > 0 && <b className="badge" aria-label={`${unreadTotal} unread messages`}>{unreadTotal}</b>}</span>
             <span>{label}</span>
           </button>
         ))}
